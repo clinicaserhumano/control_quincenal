@@ -1,0 +1,35 @@
+{
+  "name": "sistema-horas-quincenal-csh",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "next dev --hostname 127.0.0.1 --port 3001",
+    "build": "next build",
+    "start": "next start --hostname 127.0.0.1 --port 3001",
+    "lint": "eslint",
+    "test": "node --experimental-strip-types --test tests/calculos.test.ts tests/supabase.test.mjs",
+    "test:integration": "node tests/integracion.mjs",
+    "test:auth": "node tests/auth-integracion.mjs",
+    "import:local": "node --env-file=.env.local scripts/import-local.mjs"
+  },
+  "engines": { "node": ">=22.18.0 <25" },
+  "dependencies": {
+    "@supabase/ssr": "^0.12.7",
+    "@supabase/supabase-js": "^2.120.0",
+    "next": "^16.4.6",
+    "react": "19.2.8",
+    "react-dom": "19.2.8",
+    "server-only": "^0.0.1"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.1",
+    "@playwright/test": "1.65.1",
+    "@types/node": "20.19.43",
+    "@types/react": "19.2.18",
+    "@types/react-dom": "19.2.4",
+    "eslint": "9.39.5",
+    "eslint-config-next": "^16.4.6",
+    "typescript": "5.9.3"
+  }
+}

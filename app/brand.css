@@ -1,0 +1,91 @@
+/* Identity shared with SistemaContableCSH; no dependency on that application. */
+:root {
+  --ink: #2b2420;
+  --muted: #6b7280;
+  --green: #fc6b12;
+  --green-dark: #d8560a;
+  --green-light: #fff2e8;
+  --border: #e4e2d9;
+  --canvas: #f6f5f0;
+}
+body, h1, h2, h3, .stat-value, .settlement-totals strong {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+.brand { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; margin: 0 2px 38px; }
+.brand img { width: 100%; height: auto; max-width: 190px; }
+.brand span { color: var(--muted); font-size: 9px; letter-spacing: 2px; }
+.topbar { background: white; gap: 12px; }
+.topbar strong, .brand, h1, h2, h3, .stat-value, td strong, .empty h2 { color: var(--ink); }
+.topbar, .workspace-label, .sidebar-footer, .local-badge, .nav-item, .page-heading p,
+.provider-select > span, .month-picker > button, .half-switch button, .stat-top, .stat p,
+.panel-heading p, .weekday, .day-empty, .calendar-legend, .calendar-footnote,
+.day-panel-heading p, .label-muted, .hint, .calculation-note, .content-footer,
+.empty, .modal-header p, .schedule-title p, .period-summary p, td small, th,
+.day-preview span, .input-unit > span { color: var(--muted); }
+.nav-item:hover, .button:hover { background: #fff7ef; border-color: #fdb44b; }
+.nav-item.active, .half-switch .selected { color: #a84308; background: #fff0e2; }
+.nav-count { background: #f5e4d6; }
+.sidebar-note { background: #fff7ec; border-color: #f3dec3; color: #795b42; }
+.sidebar-note strong, .sidebar-note p, .backup-button { color: #795b42; }
+.backup-button { border-color: #ecd6bb; }
+.live-dot { background: #fc6b12; }
+.button { color: var(--ink); border-color: var(--border); }
+.button.primary { color: white; background: #b44708; border-color: #b44708; }
+.button.primary:hover { background: #923905; border-color: #923905; }
+.half-switch, .neutral, .schedule-chips span, .summary-icon { background: #f5efe6; color: #795b42; }
+.stat-accent { background: #fff2df; border-color: #f5ce9a; }
+.stat-accent .stat-value, .stat-accent .stat-top, .stat-top svg { color: #a84308; }
+.calendar-day { color: var(--ink); border-color: var(--border); }
+.calendar-grid { border-color: var(--border); }
+.weekday, .calendar-pad, th, .day-panel-heading, .calendar-footnote { background: #faf8f3; }
+.calendar-day.outside { background: #faf8f3; opacity: .6; }
+.calendar-day:hover, .calendar-day.worked { background: #fff3e5; }
+.calendar-day.chosen { background: #fff; box-shadow: inset 0 0 0 2px #d8560a; opacity: 1; }
+.calendar-day strong { color: #9c430d; }
+.calendar-day small { color: #795b42; }
+.day-check { background: #fbd5ac; color: #8b3d0b; }
+.registered { background: #fdb44b; }
+.selected-dot { border-color: #d8560a; }
+.unregistered { background: #e4e2d9; }
+.green { color: #28623e; background: #eaf4ed; }
+label, label input, label select, label textarea, td, .month-picker input { color: var(--ink); }
+label input, label select, label textarea { border-color: var(--border); }
+.day-preview, .settlement-totals { background: #fff7ec; border-color: #ecd6bb; color: #795b42; }
+.day-preview strong, .settlement-totals strong { color: #a84308; }
+.day-preview > div:last-child { border-color: #ecd6bb; }
+.modal-backdrop { background: #2b242077; }
+.modal { box-shadow: 0 24px 100px #2b242033; }
+.close-button { color: var(--ink); background: #faf8f3; }
+.text-danger { color: #a93226; }
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline-color: #d8560a; }
+.checkbox-label input { accent-color: #d8560a; }
+.attendance-strip {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px;
+  padding: 20px; margin-bottom: 22px; border: 1px solid var(--border); border-radius: 10px; background: #fff;
+}
+.attendance-strip span { display: block; color: var(--muted); font-size: 11px; margin-bottom: 8px; }
+.attendance-strip strong { font-size: 18px; color: var(--ink); }
+.attendance-strip p { grid-column: 1 / -1; color: #795b42; font-size: 11px; border-top: 1px solid var(--border); padding-top: 12px; }
+.session-tools { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.local-badge { overflow: hidden; text-overflow: ellipsis; max-width: 310px; white-space: nowrap; }
+.login-shell { min-height: 100dvh; display: grid; place-items: center; padding: 24px; }
+.login-card { width: 100%; max-width: 440px; background: white; border: 1px solid var(--border); border-top: 4px solid #fc6b12; border-radius: 14px; padding: 34px; }
+.login-card > img { display: block; margin-bottom: 28px; }
+.login-card h1 { font-size: 28px; }
+.login-card > p { margin: 12px 0 24px; color: var(--muted); font-size: 13px; }
+.login-card label { margin: 20px 0; }
+.login-card .hint { font-size: 11px; margin-bottom: 0; }
+@media (max-width: 980px) {
+  .brand { margin: 0 0 32px; }
+  .brand img { width: 100%; height: auto; }
+  .attendance-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 760px) {
+  .local-badge { display: none; }
+  .topbar { padding-top: 8px; padding-bottom: 8px; height: auto; min-height: 59px; }
+  .attendance-strip { padding: 15px; gap: 14px; }
+}
+@media print {
+  .settlement-modal img { width: 170px; height: auto; }
+  .modal-backdrop.settlement-backdrop { background: #fff; }
+}

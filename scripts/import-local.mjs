@@ -1,7 +1,7 @@
 // No local writes. Dry-run unless --confirm is explicitly passed.
 import { readFile } from "node:fs/promises";
 import { createClient } from "@supabase/supabase-js";
-import { validDate, validMonth, workedMinutes } from "../lib/calculos.ts";
+import { period, roundMoney, totals, validDate, validMonth, workedMinutes } from "../lib/calculos.ts";
 
 const args = process.argv.slice(2);
 const option = key => args.includes(key) ? args[args.indexOf(key) + 1] : undefined;
@@ -42,6 +42,13 @@ try {
       number(s.minutes) && Array.isArray(s.days) && (s.paidAt === null || validDate(s.paidAt)), "Liquidación no válida.");
     s.days.forEach(validateDay);
     insist(s.days.every(d => d.providerId === s.providerId && d.date >= s.from && d.date <= s.to), "Detalle fuera del período.");
+    const bounds = period(s.month, s.half);
+    insist(s.from === bounds.from && s.to === bounds.to, "Límites de liquidación incorrectos; concilia antes de importar.");
+    insist(unique(s.days, d => `${d.providerId}|${d.date}`), "Detalle de liquidación duplicado.");
+    const detail = totals(s.days);
+    insist(detail.minutes === s.minutes && typeof (s.adjustment ?? 0) === "number" && Number.isFinite(s.adjustment ?? 0) &&
+      Math.abs(roundMoney(detail.amount + (s.adjustment ?? 0)) - s.amount) < 0.001,
+      "Importe o minutos no coinciden con el detalle; concilia antes de importar.");
   }
   console.log(`Validado: ${db.providers.length} personas, ${db.days.length} jornadas, ${db.settlements.length} liquidaciones.`);
   if (!args.includes("--confirm")) {

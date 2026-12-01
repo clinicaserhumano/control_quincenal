@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { attendance, closingAmount, dateOf, daysInMonth, extraMinutes, period, plannedMinutes, rateFor, scheduledMinutes, totals, validDate, weekday, workedMinutes } from "../lib/calculos.ts";
+import { attendance, closingAmount, dateOf, daysInMonth, extraMinutes, inService, monetaryBreakdown, parametersAt, period, plannedMinutes, rateFor, scheduledMinutes, splitWorkedMinutes, totals, unresolvedAttendance, validDate, weekday, workedMinutes } from "../lib/calculos.ts";
 import { defaultSchedule, type Provider, type WorkDay } from "../lib/model.ts";
 
 const provider: Provider = {
@@ -32,10 +32,65 @@ test("Quincenas no se superponen ni omiten días", () => {
   const one = days.filter(d => d.date <= "2026-07-15"), two = days.filter(d => d.date >= "2026-07-16");
   assert.equal(totals(one).minutes + totals(two).minutes, totals(days).minutes);
 });
+test("Horario habitual de nueve horas usa el mes real y conserva $600 por mes completo", () => {
+  const p = { ...provider, schedule: defaultSchedule().map(s => ({ ...s, end: "18:30" })) };
+  const month = "2026-02";
+  const days = monthEntries(month, p).map(d => ({ ...d, regularMinutes: 540 }));
+  assert.equal(plannedMinutes(p, month), 20 * 540);
+  assert.ok(Math.abs(rateFor(p, month) - 600 / 180) < 1e-9);
+  assert.deepEqual(splitWorkedMinutes({ start: "09:00", end: "18:30", lunch: 30 }, p.schedule[0]), { regular: 540, extra: 0 });
+  assert.deepEqual(splitWorkedMinutes({ start: "09:00", end: "19:30", lunch: 30, lunchStart: "12:00" }, p.schedule[0]), { regular: 540, extra: 60 });
+  const first = closingAmount(p, month, 1, days);
+  const second = closingAmount(p, month, 2, days, first.amount);
+  assert.equal(Math.round((first.amount + second.amount) * 100), 60000);
+});
 test("Descuenta 30 minutos, acepta cero y cuenta minutos exactos", () => {
   assert.equal(workedMinutes({ start: "09:00", end: "17:30", lunch: 30 }), 480);
+  assert.equal(workedMinutes({ start: "09:00", end: "17:00", lunch: 30 }), 450);
+  assert.equal(workedMinutes({ start: "09:00", end: "18:30", lunch: 30 }), 540);
   assert.equal(workedMinutes({ start: "09:10", end: "17:00", lunch: 30 }), 440);
   assert.equal(workedMinutes({ start: "09:00", end: "12:00", lunch: 0 }), 180);
+});
+test("Bloquea cierres con registros pendientes, parciales, extras o reglas antiguas", () => {
+  const date = "2026-02-02";
+  const day: WorkDay = { id: date, providerId: provider.id, date, start: "09:00", end: "17:30", lunch: 30, note: "", rate: 1, regularMinutes: 480, calculationVersion: "schedule-overlap-v2" };
+  const issues = (days: WorkDay[]) => unresolvedAttendance(provider, "2026-02", days, date, date);
+  assert.deepEqual(issues([day]), []);
+  assert.match(issues([])[0], /pendiente/);
+  assert.match(issues([{ ...day, end: "17:00", regularMinutes: 450 }])[0], /parcial/);
+  assert.match(issues([{ ...day, end: "18:30" }])[0], /adicionales/);
+  assert.match(issues([{ ...day, calculationVersion: undefined }])[0], /histórica/);
+});
+test("Separa por intersección real y ubica el almuerzo sin compensar retrasos", () => {
+  const schedule = { enabled: true, start: "09:00", end: "17:30" };
+  const split = (start: string, end: string, lunchStart = "12:00") =>
+    splitWorkedMinutes({ start, end, lunch: 30, lunchStart }, schedule);
+  assert.deepEqual(split("09:00", "17:30"), { regular: 480, extra: 0 });
+  assert.deepEqual(split("09:30", "17:30"), { regular: 450, extra: 0 });
+  assert.deepEqual(split("09:00", "17:00"), { regular: 450, extra: 0 });
+  assert.deepEqual(split("09:30", "18:00"), { regular: 450, extra: 30 });
+  assert.deepEqual(split("09:00", "18:30"), { regular: 480, extra: 60 });
+  assert.deepEqual(split("08:30", "17:30"), { regular: 480, extra: 30 });
+  assert.deepEqual(split("08:30", "17:30", "08:30"), { regular: 510, extra: 0 });
+  assert.throws(() => splitWorkedMinutes({ start: "09:30", end: "18:00", lunch: 30 }, schedule), /inicio del almuerzo/);
+  assert.throws(() => split("09:00", "17:30", "17:15"), /dentro de la jornada/);
+});
+test("Incidencias resueltas y extraordinarios aprobados se calculan sin duplicar minutos", () => {
+  const date = "2026-02-02", resolution = { reason: "Prueba", actor: "admin", at: "2026-02-02" };
+  const day: WorkDay = { id: date, providerId: provider.id, date, start: "09:00", end: "18:30",
+    lunch: 30, rate: 3.75, note: "", regularMinutes: 480, calculationVersion: "schedule-overlap-v2",
+    extraResolution: { ...resolution, approved: true, minutes: 60 } };
+  assert.deepEqual(unresolvedAttendance(provider, "2026-02", [day], date, date), []);
+  assert.equal(totals([day]).amount, 33.75);
+  assert.deepEqual(monetaryBreakdown([day], 0.01), { ordinary: 30, extra: 3.75, unpaid: 0, adjustment: 0.01, total: 33.76 });
+  assert.equal(totals([{ ...day, extraResolution: { ...day.extraResolution!, approved: false } }]).amount, 30);
+  const holiday: WorkDay = { ...day, start: "", end: "", lunch: 0, regularMinutes: 0,
+    status: "holiday", resolution, extraResolution: undefined };
+  assert.equal(totals([holiday]).amount, 0);
+  assert.deepEqual(unresolvedAttendance(provider, "2026-02", [holiday], date, date), []);
+  const partial = { ...day, end: "17:00", regularMinutes: 450, status: "partial" as const, resolution, extraResolution: undefined };
+  assert.deepEqual(unresolvedAttendance(provider, "2026-02", [partial], date, date), []);
+  assert.equal(totals([partial]).amount, 28.13);
 });
 test("Rechaza horas incompletas, invertidas, almuerzo excesivo o negativo", () => {
   for (const day of [
@@ -59,6 +114,19 @@ test("Fechas reales y tarifa guardada independiente de cambios de sueldo", () =>
   const before = totals(days).amount;
   rateFor({ ...provider, salary: 1200 }, "2026-11");
   assert.equal(totals(days).amount, before);
+});
+test("Vigencias históricas y servicio no reducen el denominador mensual", () => {
+  const p: Provider = { ...provider, salary: 1200, serviceStart: "2026-02-16", serviceEnd: "2026-03-15",
+    parameterVersions: [
+      { effectiveFrom: "2026-02-16", salary: 600, mode: "monthly", hourlyRate: 0, schedule: provider.schedule, createdAt: "2026-02-16", createdBy: "admin" },
+      { effectiveFrom: "2026-03-01", salary: 1200, mode: "monthly", hourlyRate: 0, schedule: provider.schedule, createdAt: "2026-03-01", createdBy: "admin" },
+    ] };
+  assert.equal(inService(p, "2026-02-15"), false);
+  assert.equal(inService(p, "2026-03-16"), false);
+  assert.equal(scheduledMinutes(p, "2026-02-13"), 0);
+  assert.equal(rateFor(parametersAt(p, "2026-02-16"), "2026-02"), 3.75);
+  assert.equal(rateFor(parametersAt(p, "2026-03-02"), "2026-03"), 1200 / (plannedMinutes(provider, "2026-03") / 60));
+  assert.throws(() => parametersAt(p, "2026-02-15"), /parámetros vigentes/);
 });
 test("Redondea al final, no jornada a jornada", () => {
   const days = monthEntries("2026-07").slice(0, 3).map(d => ({ ...d, start: "09:00", end: "09:01", lunch: 0, rate: 1 }));

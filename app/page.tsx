@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import type { Session } from "@/lib/auth";
 import type { Database, Provider, Settlement, WorkDay } from "@/lib/model";
 import { defaultSchedule, WEEKDAYS } from "@/lib/model";
-import { attendance, closingAmount, dateOf, dayAmount, daysInMonth, duration, extraMinutes, money, payableMinutes, period, plannedMinutes, rateFor, scheduledMinutes, todayISO, totals, weekday, workedMinutes } from "@/lib/calculos";
+import { attendance, closingAmount, dateOf, dayAmount, daysInMonth, duration, extraMinutes, monetaryBreakdown, money, parametersAt, payableMinutes, period, plannedMinutes, rateFor, splitWorkedMinutes, todayISO, totals, unresolvedAttendance, weekday, workedMinutes } from "@/lib/calculos";
 
 type Tab = "calendar" | "providers" | "history";
 type IconName = "calendar" | "people" | "receipt" | "clock" | "check" | "plus" | "arrow" | "download";
@@ -27,6 +27,10 @@ function blankProvider(): Provider {
   return { id: "", name: "", identification: "", role: "", salary: 600, mode: "monthly", hourlyRate: 0, active: true, schedule: defaultSchedule() };
 }
 function niceDate(date: string) { return new Date(`${date}T12:00:00Z`).toLocaleDateString("es-EC", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }); }
+function statusLabel(day: WorkDay) {
+  return ({ worked: "Jornada trabajada", partial: "Jornada parcial justificada", leave: "Permiso no remunerado",
+    absence: "Ausencia confirmada", holiday: "Feriado no remunerado", "holiday-worked": "Trabajo excepcional en feriado" } as const)[day.status ?? "worked"];
+}
 function download(name: string, content: string, type: string) {
   const url = URL.createObjectURL(new Blob([content], { type }));
   const link = document.createElement("a"); link.href = url; link.download = name; link.click();
@@ -42,9 +46,10 @@ export default function Page() {
   const [month, setMonth] = useState("");
   const [half, setHalf] = useState<1 | 2>(1);
   const [date, setDate] = useState("");
-  const [entry, setEntry] = useState({ start: "09:00", end: "17:30", lunch: 30, note: "" });
+  const [entry, setEntry] = useState({ start: "09:00", end: "17:30", lunch: 30, lunchStart: "", note: "" });
   const [editing, setEditing] = useState<Provider | null>(null);
   const [detail, setDetail] = useState<Settlement | null>(null);
+  const [review, setReview] = useState(false);
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -66,8 +71,8 @@ export default function Page() {
       setDb(data); setProviderId(data.providers[0]?.id ?? "");
       const saved = data.days.find((d: WorkDay) => d.providerId === data.providers[0]?.id && d.date === today);
       const scheduled = data.providers[0]?.schedule.find((s: Provider["schedule"][number]) => s.day === weekday(today));
-      if (saved) setEntry({ start: saved.start, end: saved.end, lunch: saved.lunch, note: saved.note });
-      else if (scheduled) setEntry({ start: scheduled.start, end: scheduled.end, lunch: scheduled.lunch, note: "" });
+      if (saved) setEntry({ start: saved.start, end: saved.end, lunch: saved.lunch, lunchStart: saved.lunchStart ?? "", note: saved.note });
+      else if (scheduled) setEntry({ start: scheduled.start, end: scheduled.end, lunch: scheduled.lunch, lunchStart: "", note: "" });
     }).catch(e => setError(e.message));
   }, [router]);
 
@@ -77,24 +82,34 @@ export default function Page() {
   const selectedDays = monthDays.filter(d => d.date >= bounds.from && d.date <= bounds.to).sort((a, b) => a.date.localeCompare(b.date));
   const summary = totals(selectedDays);
   const isAdmin = session?.role === "admin";
-  const control = provider && month ? attendance(provider, month, selectedDays, bounds.from, bounds.to) : null;
+  const control = provider?.parameterVersions?.length && month ? attendance(provider, month, selectedDays, bounds.from, bounds.to) : null;
   const otherClosed = db?.settlements.find(s => s.providerId === providerId && s.month === month && s.half !== half);
-  const closing = provider ? closingAmount(provider, month, half, monthDays, otherClosed?.amount) : { amount: summary.amount, adjustment: 0 };
+  const closing = provider?.parameterVersions?.length ? closingAmount(provider, month, half, monthDays, otherClosed?.ordinaryAmount ?? otherClosed?.amount) : { amount: summary.amount, adjustment: 0 };
+  const issues = provider?.parameterVersions?.length && month ? unresolvedAttendance(provider, month, selectedDays, bounds.from, bounds.to) : ["Parámetros sin conciliar."];
   const closed = db?.settlements.find(s => s.providerId === providerId && s.month === month && s.half === half);
   const dayClosed = db?.settlements.some(s => s.providerId === providerId && date >= s.from && date <= s.to);
   const savedDay = monthDays.find(d => d.date === date);
-  let rate = 0, planned = 0, draftMinutes = 0;
-  if (provider && month) {
-    try { rate = rateFor(provider, month); planned = plannedMinutes(provider, month); } catch { /* Display zero for inactive schedules. */ }
+  let dateParameters = provider;
+  if (provider && date) try {
+    dateParameters = provider.parameterVersions?.length ? parametersAt(provider, date) : undefined;
+  } catch { dateParameters = undefined; }
+  let rate = 0, planned = 0, draftMinutes = 0, draftRegular: number | null = null;
+  if (dateParameters && month) {
+    try { rate = rateFor(dateParameters, month); planned = plannedMinutes(dateParameters, month); } catch { /* Display zero for inactive schedules. */ }
   }
   try { draftMinutes = workedMinutes(entry); } catch { /* Form validation is also enforced on the server. */ }
+  if (dateParameters) try {
+    draftRegular = splitWorkedMinutes(entry, dateParameters.schedule.find(s => s.day === weekday(date))).regular;
+  } catch { /* Request lunch placement rather than guessing. */ }
 
   function selectDate(next: string, nextProvider = provider) {
     const saved = db?.days.find(d => d.providerId === nextProvider?.id && d.date === next);
-    const scheduled = nextProvider?.schedule.find(s => s.day === weekday(next));
+    let parameters = nextProvider;
+    if (nextProvider) try { parameters = parametersAt(nextProvider, next); } catch { parameters = undefined; }
+    const scheduled = parameters?.schedule.find(s => s.day === weekday(next));
     setDate(next);
-    setEntry(saved ? { start: saved.start, end: saved.end, lunch: saved.lunch, note: saved.note } :
-      { start: scheduled?.start || "09:00", end: scheduled?.end || "17:30", lunch: scheduled?.lunch ?? 30, note: "" });
+    setEntry(saved ? { start: saved.start, end: saved.end, lunch: saved.lunch, lunchStart: saved.lunchStart ?? "", note: saved.note } :
+      { start: scheduled?.start || "09:00", end: scheduled?.end || "17:30", lunch: scheduled?.lunch ?? 30, lunchStart: "", note: "" });
     setError(""); setNotice("");
   }
   function changeProvider(id: string) {
@@ -128,15 +143,19 @@ export default function Page() {
       setProviderId(id); setEditing(null);
       const next = result.providers.find(p => p.id === id);
       const scheduled = next?.schedule.find(s => s.day === weekday(date));
-      if (scheduled) setEntry({ start: scheduled.start, end: scheduled.end, lunch: scheduled.lunch, note: "" });
+      if (scheduled) setEntry({ start: scheduled.start, end: scheduled.end, lunch: scheduled.lunch, lunchStart: "", note: "" });
     }
   }
   function exportCsv(days: WorkDay[], name: string, adjustment = 0) {
     const quote = (value: string | number) => `"${String(value).replace(/^[=+@-]/, "'$&").replaceAll('"', '""')}"`;
-    const rows = [["Fecha", "Entrada", "Salida", "Almuerzo (min)", "Horas netas", "Tarifa USD/h", "Valor ordinario USD", "Observación", "Horas ordinarias", "Horas adicionales sin liquidar"],
-      ...days.map(d => [d.date, d.start, d.end, d.lunch, (workedMinutes(d) / 60).toFixed(4), d.rate.toFixed(6), dayAmount(d).toFixed(2), d.note, (payableMinutes(d) / 60).toFixed(4), (extraMinutes(d) / 60).toFixed(4)]),
-      ...(adjustment ? [["AJUSTE MENSUAL", "", "", "", "", "", adjustment.toFixed(2), "Compensación de centavos entre quincenas"]] : []),
-      ["TOTAL", "", "", "", (totals(days).minutes / 60).toFixed(4), "", (totals(days).amount + adjustment).toFixed(2), "Total calculado antes del redondeo por fila"]];
+    const breakdown = monetaryBreakdown(days, adjustment);
+    const rows = [["Fecha", "Entrada", "Salida", "Almuerzo (min)", "Horas netas", "Tarifa USD/h", "Valor total USD", "Observación", "Horas ordinarias", "Horas adicionales", "Decisión adicional", "Estado"],
+      ...days.map(d => [d.date, d.start, d.end, d.lunch, (workedMinutes(d) / 60).toFixed(4), d.rate.toFixed(6), dayAmount(d).toFixed(2), d.note, (payableMinutes(d) / 60).toFixed(4), (extraMinutes(d) / 60).toFixed(4), d.extraResolution ? (d.extraResolution.approved ? "Autorizado" : "No autorizado") : "Pendiente", d.status ?? "Histórico"]),
+      ["ORDINARIOS", "", "", "", "", "", breakdown.ordinary.toFixed(2)],
+      ["EXTRAORDINARIOS AUTORIZADOS", "", "", "", "", "", breakdown.extra.toFixed(2)],
+      ["CONCEPTOS NO REMUNERADOS", "", "", "", "", "", breakdown.unpaid.toFixed(2)],
+      ["AJUSTE MENSUAL", "", "", "", "", "", breakdown.adjustment.toFixed(2), "Compensación de centavos entre quincenas"],
+      ["TOTAL", "", "", "", (totals(days).minutes / 60).toFixed(4), "", breakdown.total.toFixed(2), "Total calculado antes del redondeo por fila"]];
     download(`${name}.csv`, "\uFEFF" + rows.map(row => row.map(quote).join(";")).join("\r\n"), "text/csv;charset=utf-8");
   }
 
@@ -174,15 +193,15 @@ export default function Page() {
               <div className="stats">
                 <Stat label="DÍAS REGISTRADOS" value={String(selectedDays.length).padStart(2, "0")} note={`Del ${half === 1 ? "1 al 15" : `16 al ${daysInMonth(month)}`}`} icon="calendar" />
                 <Stat label="HORAS TRABAJADAS" value={duration(summary.minutes)} note="Tiempo neto · almuerzo descontado" icon="clock" />
-                <Stat label="VALOR POR HORA" value={money(rate)} note={provider.mode === "monthly" ? `Sueldo ${money(provider.salary)} ÷ ${(planned / 60).toFixed(2)} h del mes` : "Tarifa fija configurada"} icon="receipt" />
+                <Stat label="VALOR POR HORA" value={dateParameters ? money(rate) : "Sin vigencia"} note={dateParameters?.mode === "monthly" ? `Sueldo ${money(dateParameters.salary)} ÷ ${(planned / 60).toFixed(2)} h del mes` : dateParameters ? "Tarifa fija configurada" : "No hay parámetros para la fecha"} icon="receipt" />
                 <Stat label={closed ? "QUINCENA CERRADA" : "TOTAL DE LA QUINCENA"} value={money(closed?.amount ?? closing.amount)} note={closed ? closed.paidAt ? `Pagada el ${niceDate(closed.paidAt)}` : "Pendiente de pago" : "Horas ordinarias · ajuste final incluido"} icon="check" accent />
               </div>
               {control && <section className="attendance-strip">
                 <div><span>Esperadas en la quincena</span><strong>{duration(control.expected)}</strong></div>
                 <div><span>Ordinarias registradas</span><strong>{duration(control.regular)}</strong></div>
                 <div><span>Jornadas sin registrar</span><strong>{control.pending}</strong></div>
-                <div><span>Adicionales sin liquidar</span><strong>{duration(control.extra)}</strong></div>
-                <p>{provider.mode === "monthly" ? `Jornada base: 8 h · Semana: 40 h · Día: ${money(rate * 8)} · Semana completa: ${money(rate * 40)}. Descansos incluidos en el sueldo mensual.` : "Tarifa fija: las horas registradas se pagan según el valor configurado."}</p>
+                <div><span>Tiempo adicional registrado</span><strong>{duration(control.extra)}</strong></div>
+                <p>{provider.mode === "monthly" ? `La tarifa se calcula con el horario vigente y las horas programadas del mes completo. Las horas fuera del horario requieren resolución administrativa.` : "Tarifa fija: las horas registradas se pagan según el valor configurado."}</p>
               </section>}
               <div className="calendar-layout">
                 <section className="panel calendar-panel">
@@ -197,7 +216,7 @@ export default function Page() {
                       const scheduled = provider.schedule.find(s => s.day === weekday(iso))?.enabled;
                       return <button key={iso} aria-label={`${niceDate(iso)}${saved ? `, ${duration(workedMinutes(saved))} registradas` : ", sin registro"}`} aria-pressed={date === iso} className={`calendar-day ${inside ? "" : "outside"} ${saved ? "worked" : ""} ${date === iso ? "chosen" : ""} ${iso === todayISO() ? "today" : ""}`} onClick={() => { setHalf(day <= 15 ? 1 : 2); selectDate(iso); }}>
                         <div className="day-top"><span>{day}</span>{saved && <span className="day-check"><Icon name="check" size={11} /></span>}</div>
-                        {saved ? <><strong>{duration(workedMinutes(saved))}</strong><small>{saved.start} – {saved.end}</small></> : <span className="day-empty">{scheduled ? "Sin registro" : "Descanso"}</span>}
+                        {saved ? <><strong>{duration(workedMinutes(saved))}</strong><small>{statusLabel(saved)}</small></> : <span className="day-empty">{scheduled ? "Sin registro" : "Descanso"}</span>}
                       </button>;
                     })}
                   </div></div>
@@ -207,18 +226,54 @@ export default function Page() {
 
                 <section className="panel day-panel">
                   <div className="day-panel-heading"><div className="eyebrow">{savedDay ? "JORNADA REGISTRADA" : "REGISTRO DE JORNADA"}</div><h2>{niceDate(date)}</h2><p>{WEEKDAYS[weekday(date)]} · {provider.name}</p></div>
+                  {savedDay && <p className="hint">{statusLabel(savedDay)}{savedDay.extraResolution ? ` · Adicional ${savedDay.extraResolution.approved ? "autorizado" : "no autorizado"}` : ""}</p>}
                   <form onSubmit={async e => { e.preventDefault(); await mutate({ action: "day", providerId, date, ...entry }, "Jornada guardada. El total de la quincena está actualizado."); }}>
-                    <fieldset disabled={busy || dayClosed || !provider.active || date > todayISO()}>
+                      <fieldset disabled={busy || dayClosed || !provider.active || date > todayISO() || !!(savedDay && ["leave", "absence", "holiday"].includes(savedDay.status ?? ""))}>
                       <div className="time-fields"><label>Hora de entrada<input type="time" required value={entry.start} onChange={e => setEntry({ ...entry, start: e.target.value })} /></label><label>Hora de salida<input type="time" required value={entry.end} onChange={e => setEntry({ ...entry, end: e.target.value })} /></label></div>
                       <label>Almuerzo <span className="label-muted">(no remunerado)</span><div className="input-unit"><input type="number" min={0} max={1439} step={1} required value={entry.lunch} onChange={e => setEntry({ ...entry, lunch: Number(e.target.value) })} /><span>minutos</span></div></label>
+                      <label>Inicio del almuerzo <span className="label-muted">(necesario para separar tiempo dentro y fuera del horario)</span><input type="time" value={entry.lunchStart} onChange={e => setEntry({ ...entry, lunchStart: e.target.value })} /></label>
                       <label>Observación <span className="label-muted">(opcional)</span><textarea value={entry.note} maxLength={1000} placeholder="Detalles de la jornada, permisos…" onChange={e => setEntry({ ...entry, note: e.target.value })} rows={3} /></label>
-                      <div className="day-preview"><div><span>Tiempo neto</span><strong>{duration(draftMinutes)}</strong></div><div><span>Valor ordinario del día</span><strong>{money((provider.mode === "monthly" && (!savedDay || savedDay.regularMinutes !== undefined) ? Math.min(draftMinutes, scheduledMinutes(provider, date)) : draftMinutes) * (savedDay?.rate ?? rate) / 60)}</strong></div></div>
-                      {provider.mode === "monthly" && draftMinutes > scheduledMinutes(provider, date) && <p className="hint">Hay horas adicionales o de descanso. Se guardarán separadas, sin pago automático ni recargos.</p>}
+                      <div className="day-preview"><div><span>Tiempo neto</span><strong>{duration(draftMinutes)}</strong></div><div><span>Valor ordinario del día</span><strong>{draftRegular === null ? "Indica inicio del almuerzo" : money(draftRegular * (savedDay?.rate ?? rate) / 60)}</strong></div></div>
+                      {provider.mode === "monthly" && draftRegular !== null && draftMinutes > draftRegular && <p className="hint">Hay tiempo fuera del horario. Se guardará separado, sin pago automático ni recargos.</p>}
                       <button type="submit" className="button primary full"><Icon name="check" size={18} />{busy ? "Guardando…" : savedDay ? "Guardar cambios" : "Guardar jornada"}</button>
                     </fieldset>
                     {dayClosed ? <p className="hint">Esta quincena está cerrada. El registro está protegido.</p> : !provider.active ? <p className="hint">Prestador inactivo. Actívalo desde su ficha.</p> : date > todayISO() ? <p className="hint">Puedes registrar esta jornada cuando llegue su fecha.</p> : <p className="hint center">{session?.storage === "supabase" ? "Guardado seguro en Supabase." : "Guardado en disco local."}</p>}
                     {savedDay && !dayClosed && <button type="button" disabled={busy} className="text-danger" onClick={async () => { if (confirm("¿Eliminar el registro de este día? El total se recalculará.")) await mutate({ action: "deleteDay", providerId, date }, "Registro eliminado."); }}>Eliminar registro del día</button>}
                   </form>
+                  {isAdmin && !dayClosed && date <= todayISO() && <div className="modal-actions">
+                    {!savedDay && (["leave", "absence", "holiday"] as const).map(kind =>
+                      <button key={kind} type="button" className="button small" onClick={async () => {
+                        const reason = prompt("Indica el motivo de la clasificación:");
+                        if (reason?.trim()) await mutate({ action: "resolve", providerId, date, kind, reason }, "Incidencia clasificada.");
+                      }}>{kind === "leave" ? "Permiso" : kind === "absence" ? "Ausencia" : "Feriado"}</button>)}
+                    {savedDay && ["leave", "absence", "holiday"].includes(savedDay.status ?? "") &&
+                      (["leave", "absence", "holiday"] as const).filter(status => status !== savedDay.status).map(status =>
+                        <button key={status} type="button" className="button small" onClick={async () => {
+                          const reason = prompt("Motivo de la corrección:");
+                          if (reason?.trim()) await mutate({ action: "resolve", providerId, date, kind: "correctClassification", status, reason }, "Clasificación corregida.");
+                        }}>Corregir a {status === "leave" ? "permiso" : status === "absence" ? "ausencia" : "feriado"}</button>)}
+                    {savedDay?.status === "holiday" && <button type="button" className="button small" onClick={async () => {
+                      const start = prompt("Entrada del trabajo excepcional (HH:MM):");
+                      if (!start) return;
+                      const end = prompt("Salida del trabajo excepcional (HH:MM):");
+                      if (!end) return;
+                      const lunch = prompt("Minutos de almuerzo no remunerado:", "0");
+                      if (lunch === null || !/^\d+$/.test(lunch)) return;
+                      const reason = prompt("Motivo del trabajo excepcional:");
+                      if (reason?.trim()) await mutate({ action: "resolve", providerId, date, kind: "holidayWork", start, end, lunch: Number(lunch), reason }, "Trabajo excepcional registrado; falta la decisión administrativa.");
+                    }}>Registrar trabajo en feriado</button>}
+                    {savedDay && savedDay.calculationVersion === "schedule-overlap-v2" && !["leave", "absence", "holiday"].includes(savedDay.status ?? "") && <>
+                      <button type="button" className="button small" onClick={async () => {
+                        const reason = prompt("Motivo de la diferencia:");
+                        if (reason?.trim()) await mutate({ action: "resolve", providerId, date, kind: "partial", reason }, "Diferencia justificada.");
+                      }}>Justificar diferencia</button>
+                      {extraMinutes(savedDay) > 0 && [true, false].filter(approved => !savedDay.extraResolution || savedDay.extraResolution.approved !== approved).map(approved =>
+                        <button key={String(approved)} type="button" className="button small" onClick={async () => {
+                          const reason = prompt("Motivo de la decisión:");
+                          if (reason?.trim()) await mutate({ action: "resolve", providerId, date, kind: savedDay.extraResolution ? "correctExtra" : "extra", approved, reason }, "Tiempo adicional resuelto.");
+                        }}>{approved ? "Autorizar adicional" : "No autorizar adicional"}</button>)}
+                    </>}
+                  </div>}
                 </section>
               </div>
               <section className="panel period-summary">
@@ -227,12 +282,9 @@ export default function Page() {
                   <p>{selectedDays.length} días registrados · {duration(summary.minutes)} netas · {closed ? "Copia protegida de las jornadas y valores." : "Revisa los registros pendientes antes de cerrar."}</p></div>
                 <div className="summary-actions"><button className="button" disabled={!selectedDays.length} onClick={() => exportCsv(selectedDays, `horas-${month}-${half}-${provider.name}`, closed?.adjustment ?? closing.adjustment)}><Icon name="download" size={16} /> Exportar</button>
                   {closed ? <button className="button primary" onClick={() => setDetail(closed)}>Ver liquidación</button> : isAdmin && <button className="button primary"
-                    disabled={busy || !selectedDays.length || bounds.to > todayISO() || (half === 2 && !otherClosed)}
-                    title={half === 2 && !otherClosed ? "Cierra primero la primera quincena" : bounds.to > todayISO() ? "Disponible desde el último día de la quincena" : ""}
-                    onClick={async () => {
-                      if (confirm(`¿Cerrar la quincena de ${provider.name} por ${money(closing.amount)}? Hay ${control?.pending ?? 0} jornadas pendientes de registro. Las horas adicionales no se liquidan automáticamente. Después no podrás editar sus días.`))
-                        await mutate({ action: "close", providerId, month, half }, "Quincena cerrada y guardada en Liquidaciones.");
-                    }}>Cerrar quincena <Icon name="arrow" size={16} /></button>}
+                    disabled={busy || bounds.to > todayISO() || (half === 2 && !otherClosed && !(provider.serviceStart && provider.serviceStart >= `${month}-16`))}
+                    title={half === 2 && !otherClosed && !(provider.serviceStart && provider.serviceStart >= `${month}-16`) ? "Cierra primero la primera quincena" : bounds.to > todayISO() ? "Disponible desde el último día de la quincena" : ""}
+                    onClick={() => setReview(true)}>Cerrar quincena <Icon name="arrow" size={16} /></button>}
                 </div>
               </section>
               <p className="calculation-note">Base de cálculo: {provider.mode === "monthly" ? "sueldo mensual ÷ horas netas programadas de lunes a viernes. Un mes completo equivale al sueldo, tenga 28, 29, 30 o 31 días. Los descansos no descuentan sueldo. El segundo cierre compensa el redondeo de centavos. Las horas adicionales se guardan sin liquidación automática." : "horas netas registradas × tarifa fija por hora."} Las jornadas históricas conservan su regla original. Sin retenciones, beneficios ni recargos legales automáticos.</p>
@@ -241,7 +293,7 @@ export default function Page() {
 
           {tab === "providers" && <section className="panel no-print">
             <div className="panel-heading"><div><h2>Prestadores de servicios <span className="badge neutral">{db.providers.length}</span></h2>
-              <p>Modalidad mensual: lunes a viernes · 8 h diarias · 40 h semanales.</p></div>
+              <p>Modalidad mensual: lunes a viernes · horario neto configurado por persona.</p></div>
               <input className="search" type="search" placeholder="Buscar por nombre o cédula…" aria-label="Buscar prestadores" value={query} onChange={e => setQuery(e.target.value)} /></div>
             {!db.providers.length ? <div className="empty"><Icon name="people" size={32} /><h2>Aún no hay prestadores</h2>
               <p>{isAdmin ? "Usa «Nuevo prestador» para registrar la primera ficha." : "Solicita al administrador que registre al personal."}</p></div> :
@@ -261,16 +313,36 @@ export default function Page() {
       </main>
     </div>
 
+    {review && provider && <div className="modal-backdrop no-print"><section className="modal" role="dialog" aria-modal="true" aria-labelledby="review-title">
+      <h2 id="review-title">Revisión antes del cierre</h2>
+      <p>{provider.name} · {bounds.from} — {bounds.to}</p>
+      <p>Ordinarias: {duration(selectedDays.reduce((sum, d) => sum + payableMinutes(d), 0))} · Adicionales aprobadas: {duration(selectedDays.reduce((sum, d) => sum + (d.extraResolution?.approved ? d.extraResolution.minutes : 0), 0))} · Rechazadas: {duration(selectedDays.reduce((sum, d) => sum + (d.extraResolution && !d.extraResolution.approved ? d.extraResolution.minutes : 0), 0))}</p>
+      <p>Ordinarios: {money(monetaryBreakdown(selectedDays, closing.adjustment).ordinary)} · Extraordinarios autorizados: {money(monetaryBreakdown(selectedDays, closing.adjustment).extra)} · Conceptos no remunerados: {money(0)}</p>
+      <p>Total definitivo: <strong>{money(closing.amount)}</strong> · Ajuste: {money(closing.adjustment)}</p>
+      <p>{issues.length ? `Pendientes: ${issues.join("; ")}` : "Sin pendientes detectados."}</p>
+      <div className="table-scroll"><table><thead><tr><th>Fecha</th><th>Estado</th><th>Ordinarias</th><th>Adicionales</th><th>Tarifa/h</th><th>Valor</th></tr></thead><tbody>{selectedDays.map(d => <tr key={d.id}><td>{d.date}</td><td>{statusLabel(d)}</td><td>{duration(payableMinutes(d))}</td><td>{duration(extraMinutes(d))} · {d.extraResolution ? (d.extraResolution.approved ? "aprobadas" : "rechazadas") : "sin decisión"}</td><td>{money(d.rate)}</td><td>{money(dayAmount(d))}</td></tr>)}</tbody></table></div>
+      <div className="modal-actions"><button className="button" onClick={() => setReview(false)}>Volver</button><button className="button primary" disabled={busy || issues.length > 0} onClick={async () => {
+        const reason = selectedDays.length ? "" : prompt("Motivo del período sin actividad:");
+        if (!selectedDays.length && !reason?.trim()) return;
+        if (await mutate({ action: "close", providerId, month, half, reason }, "Quincena cerrada y guardada en Liquidaciones.")) setReview(false);
+      }}>Confirmar cierre</button></div>
+    </section></div>}
+
     {editing && <div className="modal-backdrop no-print"><section className="modal provider-modal" role="dialog" aria-modal="true" aria-labelledby="provider-title"><div className="modal-header"><div><div className="eyebrow">DATOS Y PARÁMETROS</div><h2 id="provider-title">{editing.id ? "Editar prestador" : "Nuevo prestador"}</h2></div><button className="close-button" disabled={busy} onClick={() => setEditing(null)} aria-label="Cerrar ficha">×</button></div><form onSubmit={saveProvider}>
       {error && <div className="alert error" role="alert">{error}</div>}
       <fieldset disabled={busy || !isAdmin}>
         <div className="form-grid"><label>Nombre completo<input autoFocus required maxLength={200} value={editing.name} onChange={e => setEditing({ ...editing, name: e.target.value })} placeholder="Nombre y apellidos" /></label><label>Cédula / RUC<input maxLength={30} value={editing.identification} onChange={e => setEditing({ ...editing, identification: e.target.value })} placeholder="Opcional" /></label><label>Cargo / servicio<input maxLength={200} value={editing.role} onChange={e => setEditing({ ...editing, role: e.target.value })} placeholder="Ej. Asistente administrativo" /></label><label>Modalidad de cálculo<select value={editing.mode} onChange={e => setEditing({ ...editing, mode: e.target.value as Provider["mode"] })}><option value="monthly">Sueldo mensual según calendario</option><option value="hourly">Tarifa fija por hora</option></select></label><label>{editing.mode === "monthly" ? "Sueldo mensual (USD)" : "Valor por hora (USD)"}<input type="number" required min={0.01} max={100000000} step="0.01" value={editing.mode === "monthly" ? editing.salary : editing.hourlyRate} onChange={e => setEditing({ ...editing, [editing.mode === "monthly" ? "salary" : "hourlyRate"]: Number(e.target.value) })} /></label><label>Estado<select value={editing.active ? "active" : "inactive"} onChange={e => setEditing({ ...editing, active: e.target.value === "active" })}><option value="active">Activo</option><option value="inactive">Inactivo</option></select></label></div>
+        <div className="form-grid">
+          <label>Inicio del servicio<input type="date" required={!editing.id || !!editing.parameterVersions?.length} value={editing.serviceStart ?? ""} onChange={e => setEditing({ ...editing, serviceStart: e.target.value })} /></label>
+          <label>Fin del servicio <span className="label-muted">(opcional)</span><input type="date" value={editing.serviceEnd ?? ""} onChange={e => setEditing({ ...editing, serviceEnd: e.target.value })} /></label>
+          {editing.id && <label>Vigencia de cambios de sueldo u horario<input type="date" value={editing.effectiveFrom ?? ""} onChange={e => setEditing({ ...editing, effectiveFrom: e.target.value })} /></label>}
+        </div>
         <div className="schedule-title"><h3>Horario semanal</h3><p>Activa los días habituales. El almuerzo se descuenta de las horas.</p></div>
         <div className="table-scroll"><table className="schedule-table"><thead><tr><th>Día</th><th>Entrada</th><th>Salida</th><th>Almuerzo (min)</th></tr></thead><tbody>{editing.schedule.map((s, index) => {
           const update = (value: Partial<typeof s>) => setEditing({ ...editing, schedule: editing.schedule.map((row, i) => index === i ? { ...row, ...value } : row) });
           return <tr key={s.day}><td><label className="checkbox-label"><input type="checkbox" checked={s.enabled} onChange={e => update({ enabled: e.target.checked })} />{WEEKDAYS[s.day]}</label></td><td><input aria-label={`Entrada ${WEEKDAYS[s.day]}`} type="time" disabled={!s.enabled} required={s.enabled} value={s.start} onChange={e => update({ start: e.target.value })} /></td><td><input aria-label={`Salida ${WEEKDAYS[s.day]}`} type="time" disabled={!s.enabled} required={s.enabled} value={s.end} onChange={e => update({ end: e.target.value })} /></td><td><input aria-label={`Almuerzo ${WEEKDAYS[s.day]}`} type="number" min={0} max={1439} step={1} disabled={!s.enabled} required={s.enabled} value={s.lunch} onChange={e => update({ lunch: Number(e.target.value) })} /></td></tr>;
         })}</tbody></table></div>
-        <p className="hint">Modalidad mensual: lunes a viernes, 8 horas netas por día y 40 por semana. Cierra ambas quincenas de los meses con registros antes de cambiar sueldo u horario. Los registros y cierres históricos se conservan.</p>
+        <p className="hint">Modalidad mensual: lunes a viernes, con al menos 8 horas netas al día. Las horas dentro del horario configurado son ordinarias. Los parámetros antiguos sin vigencia requieren conciliación antes de cambiarlos.</p>
         <div className="modal-actions"><button type="button" className="button" onClick={() => setEditing(null)}>Cancelar</button><button type="submit" className="button primary">{busy ? "Guardando…" : "Guardar prestador"}</button></div>
       </fieldset>
     </form></section></div>}
@@ -285,15 +357,24 @@ export default function Page() {
         <span className={`badge ${detail.paidAt ? "green" : "amber"}`}>{detail.paidAt ? `Pagada · ${niceDate(detail.paidAt)}` : "Pendiente de pago"}</span></div>
       <div className="table-scroll"><table><thead><tr><th>Fecha</th><th>Jornada</th><th>Almuerzo</th><th>Ordinarias</th><th>Adicionales*</th><th>Tarifa/h</th><th>Valor</th></tr></thead>
         <tbody>{[...detail.days].sort((a, b) => a.date.localeCompare(b.date)).map(d => <tr key={d.id}>
-          <td>{d.date}{d.note && <small>{d.note}</small>}</td><td>{d.start}–{d.end}</td><td>{d.lunch} min</td>
+          <td>{d.date}<small>{statusLabel(d)}{d.note && ` · ${d.note}`}</small></td><td>{d.start}–{d.end}</td><td>{d.lunch} min</td>
           <td>{duration(payableMinutes(d))}</td><td>{duration(extraMinutes(d))}</td><td>{money(d.rate)}</td><td>{money(dayAmount(d))}</td>
         </tr>)}</tbody></table></div>
       {!!detail.adjustment && <p className="hint">Ajuste por redondeo mensual: {money(detail.adjustment)}. Incluido en el total.</p>}
-      <p className="hint">*Horas adicionales pendientes de una regla de remuneración; no incluidas en el importe. Cierre: {new Date(detail.createdAt).toLocaleString("es-EC", { timeZone: "America/Guayaquil" })} · Ref. {detail.id.slice(0, 8)}. Las tarifas mostradas están redondeadas. Este registro no realiza transferencias bancarias.</p>
+      {detail.ordinaryAmount !== undefined && <p className="hint">Ordinarios: {money(monetaryBreakdown(detail.days, detail.adjustment).ordinary)} · Extraordinarios autorizados: {money(detail.extraAmount ?? 0)} · Conceptos no remunerados: {money(0)} · Ajuste: {money(detail.adjustment ?? 0)}.</p>}
+      {(db?.rectifications ?? []).filter(r => r.settlementId === detail.id).map(r =>
+        <p className="hint" key={r.id}>Rectificación: {money(r.difference)} · {r.reason} · {r.createdBy} · {r.createdAt}. No modifica el pago original.</p>)}
+      <p className="hint">*Solo las horas adicionales autorizadas se incluyen en el importe. Cierre: {new Date(detail.createdAt).toLocaleString("es-EC", { timeZone: "America/Guayaquil" })} · Ref. {detail.id.slice(0, 8)}. Las tarifas mostradas están redondeadas. Este registro no realiza transferencias bancarias.</p>
       <div className="signature-print">Elaborado por: ____________________<span>Recibí conforme: ____________________</span></div>
       <div className="modal-actions no-print">
         <button className="button" onClick={() => exportCsv(detail.days, `liquidacion-${detail.month}-${detail.half}`, detail.adjustment)}><Icon name="download" size={16} /> Exportar</button>
         <button className="button" onClick={() => window.print()}>Imprimir</button>
+        {isAdmin && <button className="button" disabled={busy} onClick={async () => {
+          const raw = prompt("Diferencia en dólares (positiva o negativa; no realiza pagos):");
+          if (raw === null || !/^-?\d+(?:\.\d{1,2})?$/.test(raw.trim())) return;
+          const reason = prompt("Motivo de la rectificación:");
+          if (reason?.trim()) await mutate({ action: "rectify", id: detail.id, difference: Number(raw), reason }, "Rectificación registrada; no se realizó ningún pago.");
+        }}>Registrar rectificación</button>}
         {isAdmin && !detail.paidAt && <button className="button primary" disabled={busy} onClick={async () => {
           if (confirm("¿Confirmas que ya realizaste el pago de esta quincena? Esta acción solo registra el pago; no hace una transferencia.")) {
             const result = await mutate({ action: "pay", id: detail.id }, "Pago registrado.");

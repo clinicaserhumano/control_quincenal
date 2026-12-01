@@ -10,6 +10,7 @@
     "lint": "eslint",
     "test": "node --experimental-strip-types --test tests/calculos.test.ts tests/supabase.test.mjs",
     "test:integration": "node tests/integracion.mjs",
+    "test:acceptance": "node tests/aceptacion.mjs",
     "test:auth": "node tests/auth-integracion.mjs",
     "import:local": "node --env-file=.env.local scripts/import-local.mjs"
   },

@@ -1,5 +1,9 @@
 # Supabase + Vercel · Quincena CSH
 
+> **Guía histórica:** las instrucciones de migración, cierre y permisos de este
+> documento no describen la versión actual. Para una actualización existente,
+> usa `docs/PLAN_ACTUALIZACION.md`; no ejecutes `001` de nuevo.
+
 ## 1. Crear un proyecto independiente
 
 Crear un proyecto **nuevo** en Supabase, separado de SistemaContableCSH.
